@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>損益分岐点 分析ツール</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .tab-active { background-color: #3b82f6; color: white; }
+  .tab-inactive { background-color: #1e293b; color: #94a3b8; }
+  input[type=number]::-webkit-inner-spin-button { opacity: 0.5; }
+  .tooltip { position: absolute; background: #1e293b; border: 1px solid #334155; padding: 4px 8px; border-radius: 4px; font-size: 12px; pointer-events: none; white-space: nowrap; }
+</style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen p-4">
+<div class="max-w-4xl mx-auto">
+  <h1 class="text-3xl font-bold text-center text-blue-400 mb-2">損益分岐点 分析ツール</h1>
+  <p class="text-center text-gray-400 text-sm mb-6">固定費・変動費・販売価格を入力して損益分岐点を計算・可視化します</p>
+
+  <!-- Scenarios Tab -->
+  <div class="flex gap-1 mb-4" role="tablist" aria-label="シナリオ選択">
+    <button class="tab-active px-4 py-2 rounded-t text-sm font-semibold transition" id="tab0" role="tab" aria-selected="true" aria-controls="scenario0" onclick="switchTab(0)">シナリオ A</button>
+    <button class="tab-inactive px-4 py-2 rounded-t text-sm font-semibold transition" id="tab1" role="tab" aria-selected="false" aria-controls="scenario1" onclick="switchTab(1)">シナリオ B</button>
+    <button class="tab-inactive px-4 py-2 rounded-t text-sm font-semibold transition" id="tab2" role="tab" aria-selected="false" aria-controls="scenario2" onclick="switchTab(2)">シナリオ C</button>
+  </div>
+
+  <div class="bg-gray-800 rounded-lg rounded-tl-none p-4 mb-6">
+    <!-- Inputs for each scenario (hidden except active) -->
+    <div id="scenario0" role="tabpanel" class="">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-4" id="inputs0"></div>
+    </div>
+    <div id="scenario1" role="tabpanel" class="hidden">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-4" id="inputs1"></div>
+    </div>
+    <div id="scenario2" role="tabpanel" class="hidden">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-4" id="inputs2"></div>
+    </div>
+    <div class="mt-4 flex gap-3 flex-wrap">
+      <button onclick="calculate()" class="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded transition" aria-label="計算実行">計算する</button>
+      <button onclick="resetScenario()" class="px-4 py-2 bg-gray-600 hover:bg-gray-500 text-white rounded text-sm transition">リセット</button>
+      <button onclick="saveData()" class="px-4 py-2 bg-green-700 hover:bg-green-600 text-white rounded text-sm transition">保存</button>
+    </div>
+  </div>
+
+  <!-- Results -->
+  <div id="resultsArea" class="hidden">
+    <!-- Comparison Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6" id="cards"></div>
+
+    <!-- Chart -->
+    <div class="bg-gray-800 rounded-lg p-4 mb-6">
+      <h2 class="text-lg font-semibold text-gray-200 mb-3">損益グラフ</h2>
+      <div class="flex gap-3 mb-2 flex-wrap text-xs" id="legend"></div>
+      <div class="relative" style="overflow:hidden;">
+        <canvas id="chart" width="760" height="380" class="w-full" aria-label="損益分岐点グラフ" role="img"></canvas>
+        <div id="tooltip" class="tooltip hidden"></div>
+      </div>
+    </div>
+
+    <!-- Safety margin -->
+    <div class="bg-gray-800 rounded-lg p-4" id="safetyArea"></div>
+  </div>
+</div>
+
+<script>
+const STORAGE_KEY = 'breakevenData';
+
+const COLORS = [
+  { line: '#60a5fa', fill: 'rgba(96,165,250,0.15)', rev: '#34d399', cost: '#f87171' },
+  { line: '#a78bfa', fill: 'rgba(167,139,250,0.15)', rev: '#34d399', cost: '#fb923c' },
+  { line: '#f9a8d4', fill: 'rgba(249,168,212,0.15)', rev: '#34d399', cost: '#facc15' },
+];
+
+const defaultScenarios = [
+  { name: 'シナリオ A', fixedCost: 500000, variableCost: 300, price: 800, expectedSales: 2000 },
+  { name: 'シナリオ B', fixedCost: 500000, variableCost: 250, price: 900, expectedSales: 2000 },
+  { name: 'シナリオ C', fixedCost: 500000, variableCost: 350, price: 1000, expectedSales: 2000 },
+];
+
+let scenarios = defaultScenarios.map(s => ({ ...s }));
+let activeTab = 0;
+
+// ======= Build Input Fields =======
+function buildInputs() {
+  scenarios.forEach((sc, i) => {
+    const container = document.getElementById(`inputs${i}`);
+    container.innerHTML = '';
+    const fields = [
+      { key: 'fixedCost', label: '固定費（円）', min: 0, step: 1000 },
+      { key: 'variableCost', label: '変動費/個（円）', min: 0, step: 10 },
+      { key: 'price', label: '販売価格/個（円）', min: 1, step: 10 },
+      { key: 'expectedSales', label: '予想販売数（個）', min: 1, step: 100 },
+    ];
+    fields.forEach(f => {
+      const div = document.createElement('div');
+      div.innerHTML = `
+        <label class="block text-xs text-gray-400 mb-1" for="${f.key}_${i}">${f.label}</label>
+        <input type="number" id="${f.key}_${i}" value="${sc[f.key]}" min="${f.min}" step="${f.step}"
+          class="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1.5 text-white text-sm focus:outline-none focus:border-blue-400"
+          aria-label="${f.label} シナリオ${i+1}"
+          onchange="syncInput(${i},'${f.key}',this.value)" oninput="syncInput(${i},'${f.key}',this.value)">`;
+      container.appendChild(div);
+    });
+  });
+}
+
+function syncInput(i, key, val) {
+  scenarios[i][key] = parseFloat(val) || 0;
+}
+
+function switchTab(i) {
+  activeTab = i;
+  [0,1,2].forEach(j => {
+    document.getElementById(`scenario${j}`).classList.toggle('hidden', j !== i);
+    document.getElementById(`tab${j}`).className = j === i
+      ? 'tab-active px-4 py-2 rounded-t text-sm font-semibold transition'
+      : 'tab-inactive px-4 py-2 rounded-t text-sm font-semibold transition';
+    document.getElementById(`tab${j}`).setAttribute('aria-selected', j === i ? 'true' : 'false');
+  });
+}
+
+function resetScenario() {
+  scenarios[activeTab] = { ...defaultScenarios[activeTab] };
+  buildInputs();
+  switchTab(activeTab);
+}
+
+// ======= Calculation =======
+function calcBreakeven(sc) {
+  const contribution = sc.price - sc.variableCost;
+  if (contribution <= 0) return null;
+  const bepQty = sc.fixedCost / contribution;
+  const bepRevenue = bepQty * sc.price;
+  const expectedRevenue = sc.expectedSales * sc.price;
+  const expectedCost = sc.fixedCost + sc.variableCost * sc.expectedSales;
+  const profit = expectedRevenue - expectedCost;
+  const safetyMargin = ((expectedRevenue - bepRevenue) / expectedRevenue) * 100;
+  return { bepQty, bepRevenue, contribution, expectedRevenue, expectedCost, profit, safetyMargin };
+}
+
+function calculate() {
+  const results = scenarios.map(calcBreakeven);
+  document.getElementById('resultsArea').classList.remove('hidden');
+  renderCards(results);
+  renderChart(results);
+  renderSafety(results);
+  saveData();
+}
+
+// ======= Cards =======
+function fmt(n) { return Math.round(n).toLocaleString('ja-JP'); }
+function fmtPct(n) { return n.toFixed(1) + '%'; }
+
+function renderCards(results) {
+  const el = document.getElementById('cards');
+  el.innerHTML = '';
+  results.forEach((r, i) => {
+    const sc = scenarios[i];
+    if (!r) {
+      el.innerHTML += `<div class="bg-gray-800 rounded-lg p-4 border border-red-500">
+        <h3 class="font-semibold text-red-400 mb-1">${sc.name}</h3>
+        <p class="text-xs text-red-300">変動費が販売価格以上です。</p></div>`;
+      return;
+    }
+    const profitColor = r.profit >= 0 ? 'text-green-400' : 'text-red-400';
+    const marginColor = r.safetyMargin >= 20 ? 'text-green-400' : r.safetyMargin >= 0 ? 'text-yellow-400' : 'text-red-400';
+    el.innerHTML += `<div class="bg-gray-750 rounded-lg p-4 border border-gray-600" style="background:#1a2535">
+      <h3 class="font-bold text-base mb-3" style="color:${COLORS[i].line}">${sc.name}</h3>
+      <div class="space-y-1.5 text-sm">
+        <div class="flex justify-between"><span class="text-gray-400">BEP数量</span><span class="font-mono">${fmt(r.bepQty)} 個</span></div>
+        <div class="flex justify-between"><span class="text-gray-400">BEP売上</span><span class="font-mono">¥${fmt(r.bepRevenue)}</span></div>
+        <div class="flex justify-between"><span class="text-gray-400">貢献利益/個</span><span class="font-mono">¥${fmt(r.contribution)}</span></div>
+        <div class="flex justify-between"><span class="text-gray-400">予想利益</span><span class="font-mono ${profitColor}">¥${fmt(r.profit)}</span></div>
+        <div class="flex justify-between"><span class="text-gray-400">安全余裕率</span><span class="font-mono ${marginColor}">${fmtPct(r.safetyMargin)}</span></div>
+      </div>
+    </div>`;
+  });
+}
+
+// ======= Chart (SVG via Canvas) =======
+function renderChart(results) {
+  const canvas = document.getElementById('chart');
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.offsetWidth || 760;
+  const H = 380;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+
+  const pad = { top: 20, right: 20, bottom: 50, left: 80 };
+  const cw = W - pad.left - pad.right;
+  const ch = H - pad.top - pad.bottom;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // Determine range
+  const maxQty = Math.max(...scenarios.map(s => s.expectedSales * 1.3));
+  const maxRev = Math.max(...scenarios.map(s => s.expectedSales * s.price * 1.3));
+  const minY = 0;
+
+  const xScale = q => pad.left + (q / maxQty) * cw;
+  const yScale = v => pad.top + ch - (v / maxRev) * ch;
+
+  // Grid lines
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 0.5;
+  for (let i = 0; i <= 5; i++) {
+    const y = pad.top + (i / 5) * ch;
+    ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(pad.left + cw, y); ctx.stroke();
+    const val = maxRev * (1 - i / 5);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText('¥' + (val >= 1e6 ? (val/1e6).toFixed(1)+'M' : (val/1e3).toFixed(0)+'K'), pad.left - 5, y + 4);
+  }
+  for (let i = 0; i <= 5; i++) {
+    const x = pad.left + (i / 5) * cw;
+    ctx.beginPath(); ctx.moveTo(x, pad.top); ctx.lineTo(x, pad.top + ch); ctx.stroke();
+    const val = maxQty * (i / 5);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(Math.round(val), x, pad.top + ch + 16);
+  }
+
+  // Axes
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(pad.left, pad.top); ctx.lineTo(pad.left, pad.top + ch); ctx.lineTo(pad.left + cw, pad.top + ch); ctx.stroke();
+
+  // Axis labels
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('販売数量（個）', pad.left + cw / 2, H - 5);
+  ctx.save(); ctx.translate(14, pad.top + ch / 2); ctx.rotate(-Math.PI / 2); ctx.fillText('金額（円）', 0, 0); ctx.restore();
+
+  // Draw lines for each scenario
+  results.forEach((r, i) => {
+    if (!r) return;
+    const sc = scenarios[i];
+    const col = COLORS[i];
+
+    // Revenue line
+    ctx.strokeStyle = col.rev || '#34d399';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(xScale(0), yScale(0));
+    ctx.lineTo(xScale(maxQty), yScale(maxQty * sc.price));
+    ctx.stroke();
+
+    // Total cost line
+    ctx.strokeStyle = col.line;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 3]);
+    ctx.beginPath();
+    ctx.moveTo(xScale(0), yScale(sc.fixedCost));
+    ctx.lineTo(xScale(maxQty), yScale(sc.fixedCost + sc.variableCost * maxQty));
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // BEP point
+    const bx = xScale(r.bepQty);
+    const by = yScale(r.bepRevenue);
+    ctx.fillStyle = col.line;
+    ctx.beginPath();
+    ctx.arc(bx, by, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('BEP', bx, by - 10);
+  });
+
+  // Legend
+  const legendEl = document.getElementById('legend');
+  legendEl.innerHTML = scenarios.map((sc, i) => `
+    <span style="color:${COLORS[i].line}" class="flex items-center gap-1">
+      <span style="display:inline-block;width:16px;height:2px;background:${COLORS[i].line};border-top:2px dashed ${COLORS[i].line}"></span>
+      ${sc.name}総費用
+    </span>
+    <span style="color:#34d399" class="flex items-center gap-1">
+      <span style="display:inline-block;width:16px;height:2px;background:#34d399"></span>
+      売上
+    </span>
+  `).join('');
+}
+
+// ======= Safety Margin =======
+function renderSafety(results) {
+  const el = document.getElementById('safetyArea');
+  const rows = results.map((r, i) => {
+    if (!r) return `<tr><td class="py-1 px-2" style="color:${COLORS[i].line}">${scenarios[i].name}</td><td colspan="3" class="text-red-400 text-xs py-1 px-2">計算不可</td></tr>`;
+    const sc = scenarios[i];
+    const marginColor = r.safetyMargin >= 20 ? '#4ade80' : r.safetyMargin >= 0 ? '#facc15' : '#f87171';
+    return `<tr class="border-t border-gray-700">
+      <td class="py-2 px-2 font-semibold text-sm" style="color:${COLORS[i].line}">${sc.name}</td>
+      <td class="py-2 px-2 text-sm text-center">¥${fmt(r.bepRevenue)}</td>
+      <td class="py-2 px-2 text-sm text-center">¥${fmt(r.expectedRevenue)}</td>
+      <td class="py-2 px-2 text-sm text-center font-bold" style="color:${marginColor}">${fmtPct(r.safetyMargin)}</td>
+    </tr>`;
+  }).join('');
+  el.innerHTML = `<h2 class="text-lg font-semibold text-gray-200 mb-3">安全余裕率 比較</h2>
+    <p class="text-xs text-gray-400 mb-3">安全余裕率 = (予想売上 - BEP売上) / 予想売上 × 100<br>20%以上: 安全 / 0〜20%: 注意 / 0%未満: 赤字</p>
+    <div class="overflow-x-auto"><table class="w-full text-sm">
+      <thead><tr class="text-gray-400 text-xs">
+        <th class="py-1 px-2 text-left">シナリオ</th>
+        <th class="py-1 px-2 text-center">BEP売上</th>
+        <th class="py-1 px-2 text-center">予想売上</th>
+        <th class="py-1 px-2 text-center">安全余裕率</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+}
+
+// ======= Persistence =======
+function saveData() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(scenarios)); } catch(e) {}
+}
+
+function loadData() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) scenarios = JSON.parse(raw);
+  } catch(e) {}
+}
+
+// ======= Init =======
+loadData();
+buildInputs();
+switchTab(0);
+calculate();
+</script>
+</body>
+</html>
